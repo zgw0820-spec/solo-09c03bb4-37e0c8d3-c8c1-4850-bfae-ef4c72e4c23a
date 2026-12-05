@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { SnapshotStore, simulateSelection } from '../src/analyzer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -216,6 +217,181 @@ try {
   });
   check('超小的时限值被钳制处理（返回 200 或 504，而非 500）',
     clamp.status === 200 || clamp.status === 504);
+
+  // 12. 释放量试算：object 名称目录 / 双侧模拟 / 差值 / 单槽缓存 / 配对失效
+  // 12a. 在 A 上重建一组干净配对：新基线 -> 并发制造泄漏 -> 新复查
+  const anBase = await api(`/api/workers/${A}/collect/baseline`, {
+    method: 'POST', body: JSON.stringify({ idleTimeoutMs: 5000 }),
+  });
+  check('试算前置：重新抓基线成功（替换旧配对）', anBase.status === 200, anBase.data.snapshot?.fileName);
+  const namesIncomplete = await api(`/api/analysis/names?workerId=${A}`);
+  check('只有基线、缺复查时名称目录返回 409（配对不完整不发布）',
+    namesIncomplete.status === 409 && /配对/.test(namesIncomplete.data.error || ''),
+    namesIncomplete.data.error);
+
+  await Promise.all(Array.from({ length: 6 }, (_, i) =>
+    api(`/api/workers/${A}/preview`, {
+      method: 'POST',
+      body: JSON.stringify({ mode: i % 2 ? 'slow' : 'fast' }),
+    })));
+  const anRev = await api(`/api/workers/${A}/collect/review`, {
+    method: 'POST', body: JSON.stringify({ idleTimeoutMs: 8000 }),
+  });
+  check('试算前置：流量后复查抓取成功', anRev.status === 200, anRev.data.snapshot?.fileName);
+
+  // 12b. 名称目录：两份真实快照中 type=object 的节点名称
+  const namesResp = await api(`/api/analysis/names?workerId=${A}`);
+  check('名称目录接口返回 200', namesResp.status === 200, namesResp.data.error);
+  const nd = namesResp.data;
+  check('目录列出两份快照的 object 名称（各上百类）',
+    Array.isArray(nd.baseline?.names) && Array.isArray(nd.review?.names) &&
+    nd.baseline.names.length > 50 && nd.review.names.length > 50,
+    `base=${nd.baseline?.names?.length} rev=${nd.review?.names?.length}`);
+  check('目录包含样例泄漏对象的名称 Object',
+    nd.baseline.names.some((n) => n.name === 'Object') &&
+    nd.review.names.some((n) => n.name === 'Object'));
+  const basePath = await findSnapshotPath(nd.baseline.fileName);
+  const revPath = await findSnapshotPath(nd.review.fileName);
+  check('两份快照文件在磁盘上可定位', !!basePath && !!revPath, nd.baseline.fileName);
+  const baseStat = basePath ? await fs.stat(basePath) : null;
+  const revStat = revPath ? await fs.stat(revPath) : null;
+  check('每轮报告的实际读入字节数等于快照文件大小',
+    !!baseStat && !!revStat &&
+    nd.baseline.load.bytesRead === baseStat.size && nd.review.load.bytesRead === revStat.size,
+    `base ${nd.baseline.load?.bytesRead}/${baseStat?.size} rev ${nd.review.load?.bytesRead}/${revStat?.size}`);
+  check('名称目录两轮读入后，单槽缓存保留最后加载的复查快照',
+    nd.cache?.fileName === nd.review.fileName && nd.cache.bytes === revStat?.size,
+    nd.cache?.fileName);
+  const cache0 = await api('/api/analysis/cache');
+  check('GET /api/analysis/cache 反映当前缓存快照',
+    cache0.status === 200 && cache0.data.cache?.fileName === nd.review.fileName);
+
+  // 12c. 双侧合并试算 + 逐名称 + 差值
+  const trial = await api('/api/analysis/trial', {
+    method: 'POST', body: JSON.stringify({ workerId: A, names: ['Object', 'Buffer'] }),
+  });
+  check('双侧试算返回 200（两侧完整结果一起发布）', trial.status === 200, trial.data.error);
+  const t = trial.data;
+  const statusA = (await api('/api/status')).data.workers.find((w) => w.workerId === A);
+  const expectPairing = `${statusA.instanceToken}#${anBase.data.snapshot.fileName}#${anRev.data.snapshot.fileName}`;
+  check('试算响应携带与当前会话一致的配对 ID', t.pairingId === expectPairing, t.pairingId);
+  const objRow = t.diff.perName.find((d) => d.name === 'Object');
+  const bufRow = t.diff.perName.find((d) => d.name === 'Buffer');
+  check('逐名称差值齐全且 delta=复查−基线',
+    !!objRow && !!bufRow && objRow.delta === objRow.reviewBytes - objRow.baselineBytes,
+    JSON.stringify(objRow));
+  check('Object 名称在两份图上都算出正的可释放字节',
+    objRow.baselineBytes > 0 && objRow.reviewBytes > 0,
+    `base=${objRow.baselineBytes} rev=${objRow.reviewBytes}`);
+  check('6 次并发预览制造的增长被试算捕获（Object 复查可释放显著大于基线）',
+    objRow.reviewBytes > objRow.baselineBytes && objRow.delta > 20_000,
+    `delta=${objRow.delta}`);
+  const objBaseLost = t.baseline.perName.find((r) => r.name === 'Object').newlyUnreachableNodes;
+  check('合并模拟的可释放量/失联节点数不小于任一单名称（并集单调、共用只计一次）',
+    t.diff.combined.baselineBytes >= objRow.baselineBytes &&
+    t.diff.combined.reviewBytes >= objRow.reviewBytes &&
+    t.baseline.combined.newlyUnreachableNodes >= objBaseLost &&
+    t.review.combined.newlyUnreachableNodes >=
+      t.review.perName.find((r) => r.name === 'Object').newlyUnreachableNodes);
+  check('试算响应包含每侧本轮读入信息与试算后缓存',
+    Number.isInteger(t.baseline.load.bytesRead) && Number.isInteger(t.review.load.bytesRead) &&
+    !!t.cache?.fileName && t.baseline.combined.releasedBytes > 0);
+  const emptyNames = await api('/api/analysis/trial', {
+    method: 'POST', body: JSON.stringify({ workerId: A, names: [] }),
+  });
+  check('空选择试算返回 400', emptyNames.status === 400);
+  const unknownWorker = await api('/api/analysis/trial', {
+    method: 'POST', body: JSON.stringify({ workerId: 'worker-nope', names: ['Object'] }),
+  });
+  check('未知 worker 试算返回 404', unknownWorker.status === 404);
+  const badJson = await fetch(BASE + '/api/analysis/trial', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not-json',
+  });
+  check('畸形请求体返回 400 而非 500', badJson.status === 400, `status=${badJson.status}`);
+
+  // 12d. 单侧试算：换选再算命中同一份缓存图；换侧触发单槽替换
+  const sim1 = await api('/api/analysis/simulate', {
+    method: 'POST', body: JSON.stringify({ workerId: A, side: 'review', names: ['Object'] }),
+  });
+  check('单侧复查试算返回 200', sim1.status === 200, sim1.data.error);
+  const sim2 = await api('/api/analysis/simulate', {
+    method: 'POST', body: JSON.stringify({ workerId: A, side: 'review', names: ['Buffer'] }),
+  });
+  check('换选再算复用缓存图（第二轮 reused=true 且本轮读入 0 字节）',
+    sim2.status === 200 && sim2.data.load.reused === true && sim2.data.load.bytesRead === 0,
+    JSON.stringify(sim2.data.load));
+  const cacheSim2 = await api('/api/analysis/cache');
+  check('单槽缓存仍指向复查快照', cacheSim2.data.cache?.fileName === anRev.data.snapshot.fileName);
+  const simBase = await api('/api/analysis/simulate', {
+    method: 'POST', body: JSON.stringify({ workerId: A, side: 'baseline', names: ['Object'] }),
+  });
+  check('切换到基线侧重新读入并替换缓存（bytesRead=文件大小、reused=false）',
+    simBase.status === 200 && simBase.data.load.reused === false &&
+    simBase.data.load.bytesRead === baseStat?.size,
+    `${simBase.data.load?.bytesRead}/${baseStat?.size}`);
+  const cacheBase = await api('/api/analysis/cache');
+  check('缓存被替换为基线快照（分析器同时只留一份图）',
+    cacheBase.data.cache?.fileName === anBase.data.snapshot.fileName);
+
+  // 12g. 分析在独立 Worker 线程执行：全量名称试算（CPU 密集）期间，
+  //     另一进程的预览与重新采集都照常完成（主事件循环/采集锁不被分析阻塞）
+  const allNames = nd.review.names.map((n) => n.name);
+  const bigTrialP = api('/api/analysis/trial', {
+    method: 'POST', body: JSON.stringify({ workerId: A, names: allNames }),
+  });
+  await sleep(200); // 让大试算进入 Worker 的密集建图/模拟阶段
+  // 预览发到被试算的 A（分析不暂停任何进程）；采集发到另一个进程 B，
+  // 两者都与大试算并发，验证分析线程不阻塞主循环、分析与采集锁互不干扰
+  const concurrentPreviewP = api(`/api/workers/${A}/preview`, {
+    method: 'POST', body: JSON.stringify({ mode: 'fast' }),
+  });
+  const concurrentCollectP = api(`/api/workers/${B}/collect/baseline`, {
+    method: 'POST', body: JSON.stringify({ idleTimeoutMs: 8000 }),
+  });
+  const [prevConc, collectConc, bigTrial] = await Promise.all([
+    concurrentPreviewP, concurrentCollectP, bigTrialP,
+  ]);
+  check(`全量 ${allNames.length} 个名称的双侧试算成功`, bigTrial.status === 200, bigTrial.data.error);
+  check('分析进行中预览照常成功（分析在 Worker 线程、不暂停接单）',
+    prevConc.status === 200, prevConc.data.error);
+  check('分析进行中另一进程仍可完成采集（分析不占采集锁、不阻塞编排）',
+    collectConc.status === 200, `status=${collectConc.status} ${collectConc.data.error || ''}`);
+
+  // 12e. 配对因重启失效：分析接口拒绝旧配对，缓存清空
+  const restartAn = await api(`/api/workers/${A}/restart`, { method: 'POST' });
+  check('试算流程后重启 A 成功', restartAn.status === 200);
+  const namesAfterRestart = await api(`/api/analysis/names?workerId=${A}`);
+  check('重启后旧配对的名称目录被拒绝（409）',
+    namesAfterRestart.status === 409, namesAfterRestart.data.error);
+  const trialAfterRestart = await api('/api/analysis/trial', {
+    method: 'POST', body: JSON.stringify({ workerId: A, names: ['Object'] }),
+  });
+  check('重启后旧配对试算被拒绝（409，不发布结果）',
+    trialAfterRestart.status === 409, trialAfterRestart.data.error);
+  let cacheCleared = null;
+  for (let i = 0; i < 30; i++) {
+    cacheCleared = (await api('/api/analysis/cache')).data.cache;
+    if (cacheCleared === null) break;
+    await sleep(100);
+  }
+  check('重启后分析器单槽缓存被清空', cacheCleared === null);
+
+  // 12f. 分析引擎直测（与服务端 Worker 同一份 src/analyzer.js）
+  const engineStore = new SnapshotStore();
+  const egBase = await engineStore.load(basePath);
+  check('引擎直测：解析真实基线图（节点数 > 5 万且目录含 Object）',
+    egBase.graph.nodeCount > 50_000 && egBase.graph.catalog.some((n) => n.name === 'Object'),
+    `nodes=${egBase.graph.nodeCount}`);
+  await engineStore.load(revPath);
+  check('引擎单槽：加载复查后缓存仅保留复查图',
+    engineStore.cacheInfo()?.fileName === path.basename(revPath));
+  const egRevAgain = await engineStore.load(revPath);
+  check('引擎单槽：同一文件换选前重复加载命中复用（读入 0 字节）',
+    egRevAgain.load.reused === true && egRevAgain.load.bytesRead === 0);
+  const engineSim = simulateSelection(egRevAgain.graph, ['Object']);
+  check('引擎试算：Object 移除释放为正且存在级联失联节点',
+    engineSim.perName[0].releasedBytes > 0 && engineSim.perName[0].newlyUnreachableNodes > 1000,
+    `bytes=${engineSim.perName[0].releasedBytes} lost=${engineSim.perName[0].newlyUnreachableNodes}`);
 } catch (err) {
   check('自测流程未抛出异常', false, err.stack || err.message);
 } finally {
@@ -252,4 +428,16 @@ async function isRealHeapSnapshot(fileName, ...dirs) {
     } catch {}
   }
   return false;
+}
+
+// 在自测产物目录 / 默认快照目录中定位快照文件（兼容 --spawn 与外部服务两种跑法）
+async function findSnapshotPath(fileName) {
+  for (const base of [path.join(OUT, 'snapshots'), path.join(ROOT, 'data', 'snapshots')]) {
+    const p = path.join(base, path.basename(fileName));
+    try {
+      const st = await fs.stat(p);
+      if (st.isFile()) return p;
+    } catch {}
+  }
+  return null;
 }

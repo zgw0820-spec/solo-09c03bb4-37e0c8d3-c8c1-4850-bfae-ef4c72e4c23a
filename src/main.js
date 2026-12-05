@@ -11,6 +11,8 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { AnalysisClient } from './analysis-service.js';
+import { MAX_NAMES, MAX_NAME_LENGTH } from './analyzer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -185,6 +187,11 @@ function withCollectionLock(fn) {
 
 const workers = new Map(WORKER_IDS.map((id) => [id, new RendererHandle(id)]));
 
+// 释放量试算分析器：全局唯一一个 Worker，其内 SnapshotStore 单槽缓存
+// （任意时刻最多留存一份解析后的快照及其对象图）。分析在 Worker 线程跑，
+// 不阻塞主进程事件循环，因此分析期间预览转发与采集编排照常进行。
+const analysis = new AnalysisClient(new URL('./analysis-worker.js', import.meta.url));
+
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -241,6 +248,8 @@ async function runCollection(workerId, kind, idleTimeoutMs) {
       // 3) 同实例配对：baseline 覆盖旧会话；review 必须与基线同实例
       if (kind === 'baseline') {
         w.session = { instanceToken: w.instanceToken, baseline: record, review: null };
+        // 旧配对已被替换：分析器缓存的旧图不再属于当前配对，清空单槽缓存
+        void analysis.clear().catch(() => {});
       } else {
         if (w.session.baseline?.instanceToken !== w.instanceToken) {
           throw jsonError(409, '实例已变化，请重新抓基线');
@@ -283,6 +292,81 @@ function sendJson(res, status, body) {
   res.end(buf);
 }
 
+// ---------- 释放量试算：当前配对校验 ----------
+// 只有“进程在线 + 会话持有同实例 baseline/review + 两份记录 token 一致”时，
+// 试算才允许基于当前配对运行；配对被新基线替换或重启失效一律 409。
+function currentPairing(w) {
+  if (!w) throw jsonError(404, '渲染进程不存在');
+  if (!w.online) throw jsonError(409, '进程不在线或正在重启，当前快照配对不可用');
+  const s = w.session;
+  if (!s || !s.baseline || !s.review) {
+    throw jsonError(409, '当前进程尚未形成同实例的基线+复查配对：请先抓基线、制造预览流量后再抓复查');
+  }
+  if (s.instanceToken !== w.instanceToken ||
+      s.baseline.instanceToken !== w.instanceToken ||
+      s.review.instanceToken !== w.instanceToken) {
+    throw jsonError(409, '快照配对与当前进程实例不一致（进程已重启或配对被替换），请重新抓基线和复查');
+  }
+  return {
+    workerId: w.workerId,
+    pairingId: `${w.instanceToken}#${s.baseline.fileName}#${s.review.fileName}`,
+    instanceToken: w.instanceToken,
+    baseline: s.baseline,
+    review: s.review,
+  };
+}
+
+function snapshotFilePath(record) {
+  // 文件名来自采集记录（时间戳生成），仍统一 basename 防路径穿越
+  return path.join(SNAPSHOT_DIR, path.basename(record.fileName));
+}
+
+function normalizeNames(body) {
+  const names = body?.names;
+  if (!Array.isArray(names)) throw jsonError(400, '请求体需要 names 字符串数组');
+  const clean = [];
+  const seen = new Set();
+  for (const raw of names) {
+    if (typeof raw !== 'string') throw jsonError(400, '名称必须是字符串');
+    const name = raw.trim();
+    if (!name) throw jsonError(400, '存在空名称');
+    if (name.length > MAX_NAME_LENGTH) {
+      throw jsonError(400, `单个名称最长 ${MAX_NAME_LENGTH} 字符`);
+    }
+    if (!seen.has(name)) {
+      seen.add(name);
+      clean.push(name);
+    }
+  }
+  if (clean.length === 0) throw jsonError(400, '请至少选择一个 object 节点名称');
+  if (clean.length > MAX_NAMES) throw jsonError(400, `一次最多试算 ${MAX_NAMES} 个名称`);
+  return clean;
+}
+
+function sideView(fileName, manifestBytes, side) {
+  return {
+    fileName,
+    manifestBytes,
+    load: side.load, // { bytesRead, fileBytes, reused, loadMs, cachedAt, nodeCount, edgeCount }
+    perName: side.result.perName,
+    combined: side.result.combined,
+    reachableOriginal: side.result.reachableOriginal,
+  };
+}
+
+function buildDiff(names, baselineResult, reviewResult) {
+  const bMap = new Map(baselineResult.perName.map((r) => [r.name, r]));
+  const rMap = new Map(reviewResult.perName.map((r) => [r.name, r]));
+  const perName = names.map((name) => {
+    const b = bMap.get(name)?.releasedBytes ?? 0;
+    const r = rMap.get(name)?.releasedBytes ?? 0;
+    return { name, baselineBytes: b, reviewBytes: r, delta: r - b };
+  });
+  const bc = baselineResult.combined.releasedBytes;
+  const rc = reviewResult.combined.releasedBytes;
+  return { perName, combined: { baselineBytes: bc, reviewBytes: rc, delta: rc - bc } };
+}
+
 // ---------- 路由 ----------
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
@@ -310,6 +394,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/api/status') {
       return sendJson(res, 200, {
         collection: { ...collectionState },
+        analysisCache: analysis.lastCache,
         workers: [...workers.values()].map((w) => w.describe()),
       });
     }
@@ -353,6 +438,8 @@ const server = http.createServer(async (req, res) => {
         await w.start();
         return { ok: true, workerId: w.workerId, generation: w.generation, instanceToken: w.instanceToken };
       });
+      // 重启后实例 token 变化、旧配对失效：清掉分析器里可能残留的旧快照图
+      void analysis.clear().catch(() => {});
       return sendJson(res, 200, result);
     }
 
@@ -373,6 +460,113 @@ const server = http.createServer(async (req, res) => {
         'content-length': buf.length,
       });
       return res.end(buf);
+    }
+
+    // ---------- 释放量试算 ----------
+    // 当前分析器缓存了哪一份快照（单槽；可能为 null）
+    if (req.method === 'GET' && p === '/api/analysis/cache') {
+      return sendJson(res, 200, { ok: true, cache: analysis.lastCache });
+    }
+
+    // 两份当前配对快照中 type=object 的节点名称目录（并集供前端多选）
+    if (req.method === 'GET' && p === '/api/analysis/names') {
+      const workerId = url.searchParams.get('workerId') || '';
+      const w = workers.get(workerId);
+      if (!w) throw jsonError(404, '渲染进程不存在');
+      const pairing = currentPairing(w);
+
+      // 依次读入两侧目录；Worker 单槽缓存最终保留复查图
+      const baseCatalog = await analysis.enqueue({
+        type: 'catalog',
+        filePath: snapshotFilePath(pairing.baseline),
+      });
+      const reviewCatalog = await analysis.enqueue({
+        type: 'catalog',
+        filePath: snapshotFilePath(pairing.review),
+      });
+
+      return sendJson(res, 200, {
+        ok: true,
+        workerId,
+        pairingId: pairing.pairingId,
+        baseline: {
+          fileName: pairing.baseline.fileName,
+          manifestBytes: pairing.baseline.bytes,
+          load: baseCatalog.load,
+          names: baseCatalog.catalog,
+          totalObjectNodes: baseCatalog.totalObjectNodes,
+          totalObjectSelfBytes: baseCatalog.totalObjectSelfBytes,
+        },
+        review: {
+          fileName: pairing.review.fileName,
+          manifestBytes: pairing.review.bytes,
+          load: reviewCatalog.load,
+          names: reviewCatalog.catalog,
+          totalObjectNodes: reviewCatalog.totalObjectNodes,
+          totalObjectSelfBytes: reviewCatalog.totalObjectSelfBytes,
+        },
+        cache: analysis.lastCache,
+      });
+    }
+
+    // 双侧试算：同一选择分别在基线/复查图上模拟，返回各自可释放字节、逐名称与合并结果及差值
+    if (req.method === 'POST' && p === '/api/analysis/trial') {
+      const body = await readJson(req).catch((e) => {
+        throw jsonError(e.status || 400, e.status ? e.message : '请求体不是合法 JSON');
+      });
+      const w = workers.get(String(body.workerId || ''));
+      if (!w) throw jsonError(404, '渲染进程不存在');
+      const pairing = currentPairing(w);
+      const names = normalizeNames(body);
+
+      // 一个 Worker 任务内顺序处理两侧；任一侧失败则整个任务失败，不返回部分结果
+      const msg = await analysis.enqueue({
+        type: 'trial',
+        baselineFile: snapshotFilePath(pairing.baseline),
+        reviewFile: snapshotFilePath(pairing.review),
+        names,
+      });
+      const baselineView = sideView(pairing.baseline.fileName, pairing.baseline.bytes, msg.baseline);
+      const reviewView = sideView(pairing.review.fileName, pairing.review.bytes, msg.review);
+      return sendJson(res, 200, {
+        ok: true,
+        workerId: w.workerId,
+        pairingId: pairing.pairingId,
+        names,
+        baseline: baselineView,
+        review: reviewView,
+        diff: buildDiff(names, msg.baseline.result, msg.review.result),
+        cache: msg.cache,
+      });
+    }
+
+    // 单侧试算（也用于验证单槽缓存的换选复用）：body { workerId, side:'baseline'|'review', names }
+    if (req.method === 'POST' && p === '/api/analysis/simulate') {
+      const body = await readJson(req).catch((e) => {
+        throw jsonError(e.status || 400, e.status ? e.message : '请求体不是合法 JSON');
+      });
+      const w = workers.get(String(body.workerId || ''));
+      if (!w) throw jsonError(404, '渲染进程不存在');
+      const pairing = currentPairing(w);
+      const side = body.side === 'review' ? 'review' : 'baseline';
+      const names = normalizeNames(body);
+      const record = pairing[side];
+      const msg = await analysis.enqueue({
+        type: 'simulate',
+        filePath: snapshotFilePath(record),
+        names,
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        workerId: w.workerId,
+        pairingId: pairing.pairingId,
+        side,
+        fileName: record.fileName,
+        manifestBytes: record.bytes,
+        load: msg.load,
+        result: msg.result,
+        cache: msg.cache,
+      });
     }
 
     throw jsonError(404, 'not found');
@@ -405,6 +599,7 @@ server.listen(PORT, () => {
 async function shutdown() {
   console.log('[main] 退出中，停止渲染进程...');
   await Promise.allSettled([...workers.values()].map((w) => w.stop()));
+  await analysis.terminate().catch(() => {});
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();
 }

@@ -46,7 +46,55 @@
   .l-ok { color: var(--ok); } .l-err { color: var(--err); } .l-warn { color: var(--warn); } .l-info { color: var(--info); }
   .warningbox { grid-column: 1 / -1; background: #422006; border: 1px solid var(--warn);
     color: #fde68a; border-radius: 10px; padding: 10px 14px; font-size: 13px; display: none; }
-  @media (max-width: 980px) { main { grid-template-columns: 1fr; } .log, .warningbox { grid-column: 1; } }
+  /* 释放量试算面板 */
+  .card.wide { grid-column: 1 / -1; }
+  .an-tabs { display: inline-flex; gap: 6px; }
+  .an-tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .an-pair { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 12px; font-size: 12.5px; margin-bottom: 10px; line-height: 1.7; }
+  .an-pair .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .an-cache { color: var(--muted); font-size: 12px; }
+  .an-cache b { color: var(--info); font-weight: 600; }
+  .an-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0 8px; }
+  .an-search { flex: 1; min-width: 220px; background: var(--panel2); border: 1px solid var(--line);
+    color: var(--text); border-radius: 8px; padding: 7px 10px; font-size: 13px; }
+  .name-list { max-height: 286px; overflow: auto; border: 1px solid var(--line); border-radius: 8px;
+    background: #0b1220; padding: 6px; display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1px 12px; }
+  .name-item { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px;
+    font-size: 12.5px; cursor: pointer; }
+  .name-item:hover { background: var(--panel2); }
+  .name-item input[type=checkbox] { margin: 0; flex: none; width: 14px; height: 14px; accent-color: var(--accent); }
+  .name-item .nm { font-family: ui-monospace, Menlo, Consolas, monospace; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+  .name-item .stats { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; flex: none; }
+  .an-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0 4px; }
+  .an-note { color: var(--muted); font-size: 12px; }
+  .an-error { background: #450a0a; border: 1px solid var(--err); color: #fecaca;
+    border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 10px 0; white-space: pre-wrap; }
+  .an-stale { background: #422006; border: 1px solid var(--warn); color: #fde68a;
+    border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 10px 0; }
+  .an-running { color: var(--info); font-size: 13px; display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+  .spinner { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--info);
+    border-radius: 50%; animation: an-spin .8s linear infinite; display: inline-block; flex: none; }
+  @keyframes an-spin { to { transform: rotate(360deg); } }
+  .an-rounds { font-size: 12px; color: var(--muted); background: var(--panel2);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 12px 0 10px; line-height: 1.8; }
+  .an-table-wrap { max-height: 540px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  table.an-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .an-table th, .an-table td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  .an-table th:first-child, .an-table td:first-child { text-align: left; }
+  .an-table th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); z-index: 1; }
+  .an-table td.name-cell { font-family: ui-monospace, Menlo, Consolas, monospace; max-width: 360px;
+    overflow: hidden; text-overflow: ellipsis; }
+  .an-table tr.combined-row td { background: var(--panel2); font-weight: 700; border-top: 2px solid var(--accent); }
+  .an-table tr.name-row:hover td { background: rgba(99,102,241,.08); }
+  .delta-pos { color: #f87171; font-weight: 700; }
+  .delta-neg { color: var(--ok); font-weight: 600; }
+  .delta-zero { color: var(--muted); }
+  .prio-tag { font-size: 10px; background: var(--err); color: #fff; border-radius: 4px;
+    padding: 0 5px; margin-left: 6px; vertical-align: 1px; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } .log, .warningbox, .card.wide { grid-column: 1; } .name-list { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -61,6 +109,16 @@
 
   <div class="card" id="card-worker-a"></div>
   <div class="card" id="card-worker-b"></div>
+
+  <div class="card wide" id="analysisCard">
+    <h2>🔬 释放量试算 · object 节点名称
+      <span class="an-tabs" id="anTabs">
+        <button type="button" class="secondary an-tab" data-an-act="tab" data-worker="worker-a">worker-a</button>
+        <button type="button" class="secondary an-tab" data-an-act="tab" data-worker="worker-b">worker-b</button>
+      </span>
+    </h2>
+    <div id="analysisBody"></div>
+  </div>
 
   <div class="card log">
     <h2>操作日志 <button class="secondary" id="clearLog">清空</button></h2>
@@ -159,6 +217,7 @@ function setBusy(on, label) {
 
 function refresh() {
   api('/api/status').then((data) => {
+    lastStatus = data;
     for (const w of data.workers) {
       const el = document.getElementById('card-' + w.workerId);
       if (el) {
@@ -170,6 +229,7 @@ function refresh() {
         });
       }
     }
+    syncAnalysis(data);
     const c = data.collection;
     const warn = $('#warnBox');
     if (c.workerId) {
@@ -211,6 +271,367 @@ async function onAction(workerId, act, ds) {
     refresh();
   }
 }
+
+// ================= 释放量试算面板 =================
+const analysisCard = $('#analysisCard');
+let lastStatus = null;
+const an = {
+  workerId: 'worker-a',
+  catalog: null,        // /api/analysis/names 响应（两份快照的 object 名称目录）
+  pairingId: null,      // 目录所属配对
+  selected: new Set(),  // 勾选的名称（跨重渲染保留）
+  filter: '',
+  loadingNames: false,
+  running: false,
+  trial: null,          // 最近一次成功试算响应（仅在配对仍有效时作为当前结果）
+  error: null,
+  notice: null,         // 配对失效等提示
+};
+
+const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
+  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+));
+const fmtInt = (n) => (Number.isFinite(n) ? n.toLocaleString('zh-CN') : '-');
+function fmtDelta(d) {
+  if (d == null) return '-';
+  const abs = fmtBytes(Math.abs(d));
+  if (d > 0) return '+' + abs;
+  if (d < 0) return '−' + abs;
+  return abs;
+}
+function workerStatus(id) {
+  return lastStatus?.workers?.find((w) => w.workerId === id) || null;
+}
+function pairingIdOf(w) {
+  const s = w?.session;
+  if (!w || !w.online || !s || !s.baseline || !s.review) return null;
+  if (s.instanceToken !== w.instanceToken) return null;
+  if (s.baseline.instanceToken !== w.instanceToken || s.review.instanceToken !== w.instanceToken) return null;
+  return `${w.instanceToken}#${s.baseline.fileName}#${s.review.fileName}`;
+}
+function unionCatalogNames(cat) {
+  const m = new Map();
+  for (const n of cat.baseline.names) m.set(n.name, { name: n.name, b: n, r: null });
+  for (const n of cat.review.names) {
+    const ex = m.get(n.name);
+    if (ex) ex.r = n; else m.set(n.name, { name: n.name, b: null, r: n });
+  }
+  return [...m.values()].sort((x, y) =>
+    ((y.r?.selfBytes || 0) + (y.b?.selfBytes || 0)) -
+    ((x.r?.selfBytes || 0) + (x.b?.selfBytes || 0)) || x.name.localeCompare(y.name));
+}
+function currentCacheInfo() {
+  return an.trial?.cache || an.catalog?.cache || lastStatus?.analysisCache || null;
+}
+
+function paintTabs() {
+  for (const id of ['worker-a', 'worker-b']) {
+    const btn = analysisCard.querySelector(`.an-tab[data-worker="${id}"]`);
+    if (btn) btn.classList.toggle('active', id === an.workerId);
+  }
+}
+
+function renderAnalysis() {
+  paintTabs();
+  const w = workerStatus(an.workerId);
+  const pairing = pairingIdOf(w);
+  const cache = currentCacheInfo();
+  const tokenShort = (w?.instanceToken || '').slice(0, 8);
+
+  let html = '';
+
+  // 配对状态行
+  if (pairing && w.session) {
+    const b = w.session.baseline, r = w.session.review;
+    html += `<div class="an-pair">
+      <div>当前配对：<span class="pill">第 ${w.generation} 代 · ${tokenShort}</span>
+        <span class="muted">配对 ID <span class="mono">${escHtml(pairing.slice(0, 42))}…</span></span></div>
+      <div>基线 <span class="mono">${escHtml(b.fileName)}</span> · ${fmtBytes(b.bytes)}
+        ｜ 复查 <span class="mono">${escHtml(r.fileName)}</span> · ${fmtBytes(r.bytes)}</div>
+      <div class="an-cache" id="anCacheLine">🗃️ 分析器当前缓存：${cache
+        ? `<b title="分析器任意时刻最多保留一份解析后的快照及其对象图">${escHtml(cache.fileName)}</b> · ${fmtBytes(cache.bytes)} · ${fmtInt(cache.nodeCount)} 节点 · ${escHtml(cache.cachedAt || '')}`
+        : '空（尚未读入快照图）'}</div>
+    </div>`;
+  } else {
+    html += `<div class="an-pair" style="border-color:var(--warn);color:#fde68a">
+      ⚠️ ${an.workerId} 当前没有有效的同实例基线+复查配对（可能未抓齐，或进程已重启/配对被替换）。
+      请先在上方卡片完成「① 抓基线 → 发预览制造增长 → ② 抓复查」；配对有效后本面板会自动载入 object 名称。
+      <div class="an-cache" id="anCacheLine">🗃️ 分析器当前缓存：${cache ? `<b>${escHtml(cache.fileName)}</b> · ${fmtBytes(cache.bytes)}` : '空'}</div>
+    </div>`;
+  }
+
+  if (an.notice) html += `<div class="an-stale">${escHtml(an.notice)}</div>`;
+  if (an.error) html += `<div class="an-error">${escHtml(an.error)}</div>`;
+  if (an.loadingNames) html += `<div class="an-running"><span class="spinner"></span>正在读入两份真实快照并解析 object 名称目录…</div>`;
+  if (an.running) html += `<div class="an-running"><span class="spinner"></span>正在快照图上模拟移除所选名称（根节点沿非 weak 边可达性），请稍候…</div>`;
+
+  // 名称多选目录
+  if (an.catalog) {
+    const cat = an.catalog;
+    const union = unionCatalogNames(cat);
+    const catRead = `目录读入字节：基线 ${fmtBytes(cat.baseline.load.bytesRead)}${cat.baseline.load.reused ? '（缓存命中）' : ''} / 复查 ${fmtBytes(cat.review.load.bytesRead)}${cat.review.load.reused ? '（缓存命中）' : ''}`;
+    html += `<div class="an-toolbar">
+      <input class="an-search" id="anFilter" type="search" placeholder="筛选名称（如 Object / Buffer / Ticket）…" value="${escHtml(an.filter)}" />
+      <button type="button" class="secondary" data-an-act="select-filtered">勾选筛选结果</button>
+      <button type="button" class="secondary" data-an-act="clear-selection">清空勾选</button>
+      <button type="button" class="secondary" data-an-act="reload">重新载入目录</button>
+    </div>
+    <div class="muted" style="margin-bottom:6px">两份快照中 <b>type=object</b> 的节点名称并集共 <b>${union.length}</b> 类
+      （基线 ${cat.baseline.names.length} / 复查 ${cat.review.names.length}）；右侧为该名称节点数与 self_size 合计。<span class="muted">${catRead}</span></div>
+    <div class="name-list" id="anNameList">`;
+    for (const item of union) {
+      const checked = an.selected.has(item.name) ? 'checked' : '';
+      const inB = item.b ? `${fmtInt(item.b.count)} · ${fmtBytes(item.b.selfBytes)}` : '无';
+      const inR = item.r ? `${fmtInt(item.r.count)} · ${fmtBytes(item.r.selfBytes)}` : '无';
+      html += `<label class="name-item" data-name="${escHtml(item.name)}" title="${escHtml(item.name)}">
+        <input type="checkbox" data-an="name-check" value="${escHtml(item.name)}" ${checked} />
+        <span class="nm">${escHtml(item.name)}</span>
+        <span class="stats">基 ${inB} ｜ 复 ${inR}</span>
+      </label>`;
+    }
+    html += `</div>`;
+
+    const sameAsTrial = an.trial &&
+      an.trial.names.length === an.selected.size &&
+      an.trial.names.every((n) => an.selected.has(n));
+    html += `<div class="an-actions">
+      <button type="button" id="anRunBtn" data-an-act="run" ${an.running || an.selected.size === 0 ? 'disabled' : ''}>
+        🔬 试算所选名称（<span id="anSelCount">${an.selected.size}</span>）
+      </button>
+      <button type="button" class="secondary" data-an-act="run-all" ${an.running ? 'disabled' : ''}>试算全部 ${union.length} 个名称</button>
+      <span class="an-note">模拟移除每个名称对应的全部 object 节点；只累计从原本可达变为不可达节点的 self_size，共用对象只算一次。</span>
+    </div>`;
+    if (an.trial && !sameAsTrial && !an.running) {
+      html += `<div class="muted" style="color:var(--warn)">当前勾选与上次试算的选择不同，点击「试算所选名称」刷新结果。</div>`;
+    }
+  } else if (!an.loadingNames && !an.error) {
+    html += `<div class="an-note" style="margin-top:8px">配对就绪后将自动列出名称；也可切换上方 worker 标签。</div>`;
+  }
+
+  // 试算结果（仅展示最近一次属于当前配对的完整结果）
+  if (an.trial && an.trial.pairingId === an.pairingId) {
+    const t = an.trial;
+    const bMap = new Map(t.baseline.perName.map((r) => [r.name, r]));
+    const rMap = new Map(t.review.perName.map((r) => [r.name, r]));
+    const rows = [...t.diff.perName].sort((x, y) =>
+      (y.delta - x.delta) || (y.reviewBytes - x.reviewBytes));
+    const topGrowth = rows.find((r) => r.delta > 0);
+
+    html += `<div class="an-results">
+      <div class="an-rounds">
+        <div>📥 基线轮次 <span class="mono">${escHtml(t.baseline.fileName)}</span>：本轮实际读入 <b>${fmtBytes(t.baseline.load.bytesRead)}</b>
+          ${t.baseline.load.reused ? '（命中单槽缓存，未重新读盘/解析）' : `（读入并解析建图 ${t.baseline.load.loadMs}ms，${fmtInt(t.baseline.load.nodeCount)} 节点 / ${fmtInt(t.baseline.load.edgeCount)} 边）`}</div>
+        <div>📥 复查轮次 <span class="mono">${escHtml(t.review.fileName)}</span>：本轮实际读入 <b>${fmtBytes(t.review.load.bytesRead)}</b>
+          ${t.review.load.reused ? '（命中单槽缓存，未重新读盘/解析）' : `（读入并解析建图 ${t.review.load.loadMs}ms，${fmtInt(t.review.load.nodeCount)} 节点 / ${fmtInt(t.review.load.edgeCount)} 边）`}</div>
+        <div>🗃️ 试算后分析器缓存：${t.cache ? `<b>${escHtml(t.cache.fileName)}</b> · ${fmtBytes(t.cache.bytes)} · ${fmtInt(t.cache.nodeCount)} 节点` : '空'}</div>
+      </div>
+      <div class="an-table-wrap"><table class="an-table">
+        <thead><tr>
+          <th>名称（type=object）</th><th>基线可释放</th><th>复查可释放</th>
+          <th>差值（复查−基线）</th><th>新增不可达节点 基/复</th>
+        </tr></thead><tbody>
+        <tr class="combined-row">
+          <td class="name-cell">🧮 合并：同时移除所选 ${t.names.length} 个名称的全部对象
+            <span class="muted" style="font-weight:400">（并集模拟，共用对象只计一次）</span></td>
+          <td>${fmtBytes(t.diff.combined.baselineBytes)}</td>
+          <td>${fmtBytes(t.diff.combined.reviewBytes)}</td>
+          <td class="${t.diff.combined.delta > 0 ? 'delta-pos' : t.diff.combined.delta < 0 ? 'delta-neg' : 'delta-zero'}">
+            ${t.diff.combined.delta > 0 ? '↑ ' : t.diff.combined.delta < 0 ? '↓ ' : '＝ '}${fmtDelta(t.diff.combined.delta)}</td>
+          <td>${fmtInt(t.baseline.combined.newlyUnreachableNodes)} / ${fmtInt(t.review.combined.newlyUnreachableNodes)}</td>
+        </tr>`;
+    for (const d of rows) {
+      const bc = bMap.get(d.name)?.newlyUnreachableNodes ?? '-';
+      const rc = rMap.get(d.name)?.newlyUnreachableNodes ?? '-';
+      const cls = d.delta > 0 ? 'delta-pos' : d.delta < 0 ? 'delta-neg' : 'delta-zero';
+      const arrow = d.delta > 0 ? '↑ ' : d.delta < 0 ? '↓ ' : '＝ ';
+      const prio = topGrowth && d.name === topGrowth.name ? '<span class="prio-tag" title="所选名称中复查相对基线增长最多，建议优先排查">优先排查</span>' : '';
+      html += `<tr class="name-row">
+        <td class="name-cell" title="${escHtml(d.name)}">${escHtml(d.name)}${prio}</td>
+        <td>${fmtBytes(d.baselineBytes)}</td>
+        <td>${fmtBytes(d.reviewBytes)}</td>
+        <td class="${cls}">${arrow}${fmtDelta(d.delta)}</td>
+        <td>${fmtInt(bc)} / ${fmtInt(rc)}</td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>
+      <div class="an-note" style="margin-top:6px">可释放字节 = 移除该类对象后，沿根节点非 weak 边由可达变为不可达的全部节点 self_size 之和（含级联失联对象）；差值为正表示试跑流量后该类长期留存增长，应优先排查。</div>
+    </div>`;
+  }
+
+  $('#analysisBody').innerHTML = html;
+  if (an.catalog) applyNameFilter();
+  updateSelectionCount();
+}
+
+function applyNameFilter() {
+  const q = an.filter.trim().toLowerCase();
+  analysisCard.querySelectorAll('.name-item').forEach((row) => {
+    row.style.display = !q || row.dataset.name.toLowerCase().includes(q) ? '' : 'none';
+  });
+}
+function updateSelectionCount() {
+  const cnt = $('#anSelCount');
+  if (cnt) cnt.textContent = String(an.selected.size);
+  const runBtn = $('#anRunBtn');
+  if (runBtn) runBtn.disabled = an.running || an.selected.size === 0;
+}
+function syncCheckboxes() {
+  analysisCard.querySelectorAll('input[data-an="name-check"]').forEach((cb) => {
+    cb.checked = an.selected.has(cb.value);
+  });
+  updateSelectionCount();
+}
+function selectFiltered() {
+  analysisCard.querySelectorAll('.name-item').forEach((row) => {
+    if (row.style.display !== 'none') an.selected.add(row.dataset.name);
+  });
+  syncCheckboxes();
+}
+
+async function loadNames() {
+  const wid = an.workerId;
+  an.loadingNames = true;
+  an.error = null;
+  renderAnalysis();
+  try {
+    const data = await api(`/api/analysis/names?workerId=${encodeURIComponent(wid)}`);
+    if (an.workerId !== wid) return; // 用户已切换标签
+    an.catalog = data;
+    an.pairingId = data.pairingId;
+    an.selected = new Set();
+    an.trial = null;
+    log(`${wid} 已载入两份快照的 object 名称目录：基线 ${data.baseline.names.length} 类（读入 ${fmtBytes(data.baseline.load.bytesRead)}）、复查 ${data.review.names.length} 类（读入 ${fmtBytes(data.review.load.bytesRead)}），分析器缓存 ${data.cache?.fileName || '-'}`, 'info');
+  } catch (e) {
+    if (an.workerId !== wid) return;
+    an.catalog = null;
+    an.pairingId = null;
+    an.error = '名称目录载入失败：' + e.message;
+    log(`${wid} 试算名称目录载入失败：${e.message}`, 'err');
+  } finally {
+    an.loadingNames = false;
+    renderAnalysis();
+  }
+}
+
+function switchAnalysisTab(wid) {
+  if (wid === an.workerId) return;
+  an.workerId = wid;
+  an.catalog = null;
+  an.pairingId = null;
+  an.selected = new Set();
+  an.filter = '';
+  an.trial = null;
+  an.error = null;
+  an.notice = null;
+  renderAnalysis();
+  if (pairingIdOf(workerStatus(wid))) loadNames();
+}
+
+async function runTrial(selectAll) {
+  if (an.running || an.loadingNames) return;
+  let names;
+  if (selectAll) {
+    if (!an.catalog) return;
+    names = unionCatalogNames(an.catalog).map((x) => x.name);
+    an.selected = new Set(names);
+  } else {
+    names = [...an.selected];
+  }
+  if (names.length === 0) {
+    an.error = '请先勾选至少一个 object 节点名称';
+    renderAnalysis();
+    return;
+  }
+  const wid = an.workerId;
+  an.running = true;
+  an.error = null;
+  an.trial = null; // 新一轮试算开始即撤下旧结果，失败时不发布任何部分结果
+  renderAnalysis();
+  try {
+    const data = await api('/api/analysis/trial', {
+      method: 'POST',
+      body: JSON.stringify({ workerId: wid, names }),
+    });
+    if (an.workerId !== wid) return;
+    // 只有响应配对与当前状态配对一致时才作为当前结果展示
+    if (data.pairingId !== pairingIdOf(workerStatus(wid))) {
+      throw new Error('试算期间配对已变化，结果不作为当前结果展示');
+    }
+    an.trial = data;
+    an.notice = null;
+    log(`${wid} 释放量试算完成（${names.length} 个名称）：合并可释放 基线 ${fmtBytes(data.diff.combined.baselineBytes)} → 复查 ${fmtBytes(data.diff.combined.reviewBytes)}，差值 ${fmtDelta(data.diff.combined.delta)}`, 'ok');
+  } catch (e) {
+    if (an.workerId !== wid) return;
+    an.trial = null;
+    an.error = '试算失败，未发布部分结果：' + e.message;
+    log(`${wid} 释放量试算失败：${e.message}`, 'err');
+  } finally {
+    an.running = false;
+    renderAnalysis();
+  }
+}
+
+// 每秒状态刷新时调用：检测配对替换/重启失效，自动重载目录并撤除旧试算结果
+function syncAnalysis(data) {
+  const w = workerStatus(an.workerId);
+  const p = pairingIdOf(w);
+  if (an.pairingId && p !== an.pairingId) {
+    const hadTrial = !!an.trial;
+    an.catalog = null;
+    an.pairingId = null;
+    an.selected = new Set();
+    an.trial = null;
+    an.error = null;
+    an.notice = hadTrial
+      ? '原试算所关联的快照配对已被新采集替换，或因进程重启而失效；其试算结果已撤除，不能作为当前结果展示。请基于当前配对重新勾选并试算。'
+      : null; // 未产生过结果：配对块的引导文案与自动重载逻辑会处理新配对
+    renderAnalysis();
+    if (p) loadNames();
+    return;
+  }
+  if (!an.catalog && !an.loadingNames && !an.error && p) {
+    loadNames();
+    return;
+  }
+  // 仅刷新缓存行文本，避免每秒整面板重绘打断筛选输入
+  const cache = currentCacheInfo();
+  const line = $('#anCacheLine');
+  if (line && cache) {
+    line.innerHTML = `🗃️ 分析器当前缓存：<b>${escHtml(cache.fileName)}</b> · ${fmtBytes(cache.bytes)} · ${fmtInt(cache.nodeCount)} 节点 · ${escHtml(cache.cachedAt || '')}`;
+  } else if (line && !cache) {
+    line.textContent = '🗃️ 分析器当前缓存：空（尚未读入快照图）';
+  }
+  paintTabs();
+}
+
+// 事件委托：点击 / 勾选 / 筛选输入
+analysisCard.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-an-act]');
+  if (!btn || !analysisCard.contains(btn)) return;
+  const act = btn.dataset.anAct;
+  if (act === 'tab') switchAnalysisTab(btn.dataset.worker);
+  else if (act === 'select-filtered') selectFiltered();
+  else if (act === 'clear-selection') { an.selected.clear(); syncCheckboxes(); }
+  else if (act === 'run') runTrial(false);
+  else if (act === 'run-all') runTrial(true);
+  else if (act === 'reload') loadNames();
+});
+analysisCard.addEventListener('change', (e) => {
+  const cb = e.target.closest('input[data-an="name-check"]');
+  if (!cb) return;
+  if (cb.checked) an.selected.add(cb.value);
+  else an.selected.delete(cb.value);
+  updateSelectionCount();
+});
+analysisCard.addEventListener('input', (e) => {
+  if (e.target.id === 'anFilter') {
+    an.filter = e.target.value;
+    applyNameFilter();
+  }
+});
+
+renderAnalysis();
+log('释放量试算面板已就绪：配对完成后自动列出两份快照的 object 节点名称', 'info');
 
 refresh();
 setInterval(refresh, 1000);
